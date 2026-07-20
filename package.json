@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "demo": "node scripts/print-demo-info.mjs && next dev"
   },
   "dependencies": {
     "@babel/parser": "^7.26.0",
