@@ -17,6 +17,7 @@ interface EvaluationResult {
   infrastructureNoiseDetected: boolean;
   trajectory: TrajectoryLog[];
   astValid: boolean;
+  failureReason?: string;
 }
 
 export default function Dashboard() {
@@ -263,6 +264,28 @@ export default function Dashboard() {
                   </div>
                 </div>
               </div>
+
+              {!result.isCorrect && result.failureReason && (
+                <div style={{
+                  padding: '20px 24px',
+                  borderRadius: '12px',
+                  border: '1px solid #991b1b',
+                  backgroundColor: 'rgba(153, 27, 27, 0.1)',
+                  marginBottom: '24px'
+                }}>
+                  <div style={{ fontSize: '11px', color: '#f87171', fontWeight: 'bold', letterSpacing: '0.05em', marginBottom: '8px' }}>
+                    ⚠ WHY IT FAILED
+                  </div>
+                  <pre style={{
+                    margin: 0,
+                    fontSize: '13px',
+                    color: '#fca5a5',
+                    whiteSpace: 'pre-wrap',
+                    fontFamily: 'ui-monospace, monospace',
+                    lineHeight: '1.6'
+                  }}>{result.failureReason}</pre>
+                </div>
+              )}
 
               {/* Console logs output */}
               <div style={{

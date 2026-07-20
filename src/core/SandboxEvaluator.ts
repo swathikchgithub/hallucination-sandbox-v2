@@ -16,6 +16,14 @@ export interface EvaluationResult {
   astValid: boolean;
   infrastructureNoiseDetected: boolean;
   trajectory: TrajectoryLog[];
+  /** Human-readable explanation of why isCorrect is false. Absent when isCorrect is true. */
+  failureReason?: string;
+}
+
+interface AstCheckResult {
+  valid: boolean;
+  /** Which file failed and why — only set when valid is false. */
+  reason?: string;
 }
 
 const SOURCE_FILE_PATTERN = /\.(js|jsx|ts|tsx|mjs|cjs)$/;
@@ -66,7 +74,13 @@ export class SandboxEvaluator {
       trajectory.push(provision);
 
       if (!sandbox || provision.exitCode !== 0) {
-        return { isCorrect: false, astValid: false, infrastructureNoiseDetected: false, trajectory };
+        return {
+          isCorrect: false,
+          astValid: false,
+          infrastructureNoiseDetected: false,
+          trajectory,
+          failureReason: `Failed to provision sandbox: ${provision.stderr || 'unknown error'}`,
+        };
       }
 
       // 2. Execute the agent's proposed mutation.
@@ -82,7 +96,7 @@ export class SandboxEvaluator {
       trajectory.push(execute);
 
       // 3. Semantic validation (AST parsing) of every file the agent touched.
-      const astValid = await this.validateChangedFiles(sandbox, deadline);
+      const astCheck = await this.validateChangedFiles(sandbox, deadline);
 
       // 4. Determine success based on unit test results inside the sandbox.
       const test = await this.runStep(
@@ -97,12 +111,16 @@ export class SandboxEvaluator {
       trajectory.push(test);
 
       const infrastructureNoiseDetected = trajectory.some((t) => t.durationMs > NOISE_THRESHOLD_MS);
+      const isCorrect = test.exitCode === 0 && astCheck.valid;
 
       return {
-        isCorrect: test.exitCode === 0 && astValid,
-        astValid,
+        isCorrect,
+        astValid: astCheck.valid,
         infrastructureNoiseDetected,
         trajectory,
+        failureReason: isCorrect
+          ? undefined
+          : astCheck.reason ?? `npm test failed (exit ${test.exitCode}): ${test.stderr || test.stdout || 'no output'}`,
       };
     } finally {
       if (sandbox) {
@@ -146,9 +164,9 @@ export class SandboxEvaluator {
    * parses each with Babel. Files git can't confirm are skipped rather than
    * penalized, since we have no evidence they're invalid.
    */
-  private async validateChangedFiles(sandbox: Sandbox, deadline: number): Promise<boolean> {
+  private async validateChangedFiles(sandbox: Sandbox, deadline: number): Promise<AstCheckResult> {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return true;
+    if (remaining <= 0) return { valid: true };
 
     const status = await sandbox.runCommand({
       cmd: 'git',
@@ -156,34 +174,40 @@ export class SandboxEvaluator {
       signal: AbortSignal.timeout(remaining),
     }).catch(() => null);
 
-    if (!status || status.exitCode !== 0) return true;
+    if (!status || status.exitCode !== 0) return { valid: true };
 
     const stdout = await status.stdout();
     const files = stdout
       .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
+      // Porcelain lines are a fixed-width "XY " (2-char status + space)
+      // prefix followed by the path — trim() would eat the leading space
+      // that's part of the status field and misalign the slice(3) below.
+      .map((line) => line.replace(/\r$/, ''))
+      .filter((line) => line.length > 3)
       .map((line) => {
-        const path = line.includes(' -> ') ? line.split(' -> ')[1] : line.slice(3);
-        return path.trim();
+        const path = line.slice(3);
+        return (path.includes(' -> ') ? path.split(' -> ')[1] : path).trim();
       })
       .filter((path) => SOURCE_FILE_PATTERN.test(path));
 
     for (const file of files) {
       const buffer = await sandbox.readFileToBuffer({ path: file }).catch(() => null);
-      if (buffer === null) return false;
+      if (buffer === null) {
+        return { valid: false, reason: `${file} was reported as changed but could not be read` };
+      }
 
       try {
         parse(buffer.toString('utf8'), {
           sourceType: 'module',
           plugins: this.babelPluginsFor(file),
         });
-      } catch {
-        return false;
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        return { valid: false, reason: `${file} has invalid syntax: ${message}` };
       }
     }
 
-    return true;
+    return { valid: true };
   }
 
   /**

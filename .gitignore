@@ -47,3 +47,5 @@ desktop.ini
 *.njsproj
 *.sln
 *.sw?
+.vercel
+.env*
